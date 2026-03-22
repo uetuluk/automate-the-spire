@@ -288,9 +288,12 @@ class Agent:
             self._action_delay = max(0.2, float(command.get("delay_seconds", 1.0)))
             logger.info("Action delay set to %.1fs", self._action_delay)
         elif cmd_type == "start_recording":
-            self.recorder.start()
+            self.recorder.start(
+                screen1=self.config.recording_screen_1,
+                screen2=self.config.recording_screen_2,
+            )
             await manager.broadcast(
-                {"type": "recording_status", "recording": True, "duration": 0}
+                {"type": "recording_status", "recording": self.recorder.is_recording, "duration": 0}
             )
         elif cmd_type == "stop_recording":
             self.recorder.stop()
