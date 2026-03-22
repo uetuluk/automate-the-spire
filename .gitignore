@@ -22,6 +22,7 @@ recordings/*.mkv
 
 # Logs
 logs/*.log
+logs/*.jsonl
 
 # OS
 .DS_Store
