@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 
@@ -9,7 +10,7 @@ from .game_client import GameClient
 from .knowledge import KnowledgeBase
 from .llm_client import LLMClient
 from .logger import ActionLog, setup_logging
-from .models import WSAgentStatus, WSDecision, WSActionResult, WSStateUpdate
+from .models import Decision, WSAgentStatus, WSDecision, WSActionResult, WSStateUpdate
 from .reasoning import decide, decide_combat_turn, format_state_for_llm
 from .recorder import Recorder
 from .websocket_server import manager, run_server
@@ -34,6 +35,7 @@ class Agent:
     async def start(self) -> None:
         setup_logging(self.config)
         self.knowledge.load()
+        self._register_codex_tools()
         manager.set_command_handler(self._handle_ui_command)
 
         logger.info("Starting agent with model: %s", self.config.openrouter_model)
@@ -44,6 +46,52 @@ class Agent:
             run_server(self.config.ws_host, self.config.ws_port),
             self._game_loop(),
         )
+
+    def _register_codex_tools(self) -> None:
+        """Register knowledge base lookups as LLM tools."""
+        kb = self.knowledge
+
+        def _fmt(data: dict | list | None, fallback: str = "Not found") -> str:
+            if data is None:
+                return fallback
+            return json.dumps(data, ensure_ascii=False, indent=1)
+
+        self.llm.register_tool("lookup_card", lambda card_id: _fmt(kb.lookup_card(card_id), f"Card '{card_id}' not found"))
+        self.llm.register_tool("lookup_monster", lambda enemy_id: _fmt(kb.lookup_monster(enemy_id), f"Monster '{enemy_id}' not found"))
+        self.llm.register_tool("lookup_relic", lambda relic_id: _fmt(kb.lookup_relic(relic_id), f"Relic '{relic_id}' not found"))
+        self.llm.register_tool("lookup_potion", lambda potion_id: _fmt(kb.lookup_potion(potion_id), f"Potion '{potion_id}' not found"))
+        self.llm.register_tool("lookup_event", lambda event_id: _fmt(kb.lookup_event(event_id), f"Event '{event_id}' not found"))
+        self.llm.register_tool("search_cards", lambda query: _fmt(kb.search_cards(query), "No cards found"))
+
+        # Broadcast tool calls to UI
+        def _on_tool_call(tool_name: str, args: dict, result_preview: str) -> None:
+            import asyncio
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(manager.broadcast({
+                    "type": "tool_call",
+                    "tool": tool_name,
+                    "args": args,
+                    "result_preview": result_preview,
+                }))
+            except RuntimeError:
+                pass  # no event loop
+
+        self.llm.set_tool_call_listener(_on_tool_call)
+
+        # Broadcast LLM stream chunks to UI
+        def _on_stream_chunk(chunk: str) -> None:
+            import asyncio
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(manager.broadcast({
+                    "type": "stream_chunk",
+                    "content": chunk,
+                }))
+            except RuntimeError:
+                pass
+
+        self.llm.set_stream_listener(_on_stream_chunk)
 
     async def stop(self) -> None:
         self._running = False
@@ -110,6 +158,18 @@ class Agent:
             await self._execute_combat_turn(state, knowledge_ctx)
         else:
             # Non-combat: single action
+            thinking_msg = {
+                "REWARD": "Evaluating rewards...",
+                "MAP": "Choosing path...",
+                "EVENT": "Considering event options...",
+                "SHOP": "Browsing shop...",
+                "REST": "Deciding rest action...",
+                "CARD_SELECTION": "Evaluating card options...",
+            }.get(state.screen, f"Deciding ({state.screen})...")
+            await manager.broadcast(
+                WSAgentStatus(status="thinking", message=thinking_msg).model_dump()
+            )
+
             decision = await decide(
                 self.llm, self.config, state, knowledge_ctx,
                 recent_actions=self._recent_actions,
@@ -126,6 +186,14 @@ class Agent:
 
     async def _execute_combat_turn(self, state: GameState, knowledge_ctx: str) -> None:
         """Plan and execute an entire combat turn."""
+        # Show thinking status
+        await manager.broadcast(
+            WSAgentStatus(status="thinking", message="Planning combat turn...").model_dump()
+        )
+
+        # Snapshot the original hand so we can map planned indices to card_ids
+        original_hand = {c.index: c.card_id for c in state.combat.hand} if state.combat else {}
+
         plan = await decide_combat_turn(
             self.llm, self.config, state, knowledge_ctx
         )
@@ -142,21 +210,67 @@ class Agent:
                 ).model_dump()
             )
 
+        played_card_ids: list[str] = []  # track played cards to handle duplicates
+
         for i, decision in enumerate(plan):
             if self._paused:
                 break
 
+            # Re-read state before each action to check if combat ended
+            state = await self.game.get_state()
+            if state.screen != "COMBAT":
+                logger.info("Combat ended mid-turn at step %d", i)
+                break
+
+            # Skip actions that aren't available anymore
+            if decision.action not in state.available_actions:
+                logger.info(
+                    "Skipping %s — not in available actions: %s",
+                    decision.action, state.available_actions,
+                )
+                continue
+
+            # Remap card index: the LLM planned with original indices, but the
+            # hand shifts after each play. Find the card by card_id in the current hand.
+            if decision.action == "play_card" and decision.card_index is not None and state.combat:
+                planned_card_id = original_hand.get(decision.card_index)
+                if planned_card_id:
+                    # Find this card in the current hand, skipping already-played duplicates
+                    current_index = None
+                    for c in state.combat.hand:
+                        if c.card_id == planned_card_id and c.playable:
+                            current_index = c.index
+                            break
+                    if current_index is not None:
+                        if current_index != decision.card_index:
+                            logger.info(
+                                "Remapped card %s: index %d -> %d",
+                                planned_card_id, decision.card_index, current_index,
+                            )
+                        decision = Decision(
+                            action=decision.action,
+                            card_index=current_index,
+                            target_index=decision.target_index,
+                            option_index=decision.option_index,
+                            reasoning=decision.reasoning,
+                            thought_summary=decision.thought_summary,
+                        )
+                        played_card_ids.append(planned_card_id)
+                    else:
+                        logger.warning(
+                            "Card %s no longer playable in hand, skipping",
+                            planned_card_id,
+                        )
+                        continue
+
             await self._execute_single(decision, state)
 
-            # Re-read state after each card play to check if combat ended
+            # Short delay between card plays (just for animation), not full action_delay
             if decision.action == "play_card":
-                await asyncio.sleep(0.3)  # let animation settle
-                state = await self.game.get_state()
-                if state.screen != "COMBAT":
-                    logger.info("Combat ended mid-turn at step %d", i)
-                    break
-                # Update state broadcast
-                await manager.broadcast(self._make_state_update(state).model_dump())
+                await asyncio.sleep(0.3)
+
+        # Update state after turn
+        await manager.broadcast(self._make_state_update(state).model_dump())
 
     async def _execute_single(self, decision, state) -> None:
         """Execute a single decision and track it."""
@@ -233,6 +347,8 @@ class Agent:
     def _make_state_update(self, state) -> WSStateUpdate:
         hand = []
         enemies = []
+        potions = []
+        relics = []
         hp = ""
         energy = 0
         gold = 0
@@ -242,6 +358,12 @@ class Agent:
             hp = f"{state.run.current_hp}/{state.run.max_hp}"
             gold = state.run.gold
             floor = state.run.floor
+            potions = [
+                {"name": p.name, "slot": p.index, "can_use": p.can_use}
+                for p in state.run.potions
+                if p.occupied and p.name
+            ]
+            relics = [r.name for r in state.run.relics]
 
         if state.combat:
             energy = state.combat.player.energy
@@ -267,6 +389,8 @@ class Agent:
             floor=floor,
             hand=hand,
             enemies=enemies,
+            potions=potions,
+            relics=relics,
             available_actions=state.available_actions,
         )
 

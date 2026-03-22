@@ -16,8 +16,11 @@ export default function App() {
   const { connected, lastMessage, send } = useWebSocket();
 
   const [agentStatus, setAgentStatus] = useState<WSAgentStatus["status"]>("waiting");
+  const [agentMessage, setAgentMessage] = useState("");
   const [gameState, setGameState] = useState<WSStateUpdate | null>(null);
   const [decision, setDecision] = useState<WSDecision | null>(null);
+  const [toolCalls, setToolCalls] = useState<Array<{ tool: string; args: Record<string, string>; result: string }>>([]);
+  const [streamText, setStreamText] = useState("");
   const [actionLog, setActionLog] = useState<ActionLogEntry[]>([]);
   const [recording, setRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
@@ -33,6 +36,8 @@ export default function App() {
         break;
       case "decision":
         setDecision(lastMessage);
+        setToolCalls([]);
+        setStreamText("");
         setActionLog((prev) => [
           {
             id: nextId.current++,
@@ -54,10 +59,23 @@ export default function App() {
         break;
       case "agent_status":
         setAgentStatus(lastMessage.status);
+        setAgentMessage(lastMessage.message);
+        if (lastMessage.status === "thinking") {
+          setStreamText("");
+        }
         break;
       case "recording_status":
         setRecording(lastMessage.recording);
         setRecordingDuration(lastMessage.duration);
+        break;
+      case "tool_call":
+        setToolCalls((prev) => [
+          ...prev.slice(-4),
+          { tool: lastMessage.tool, args: lastMessage.args, result: lastMessage.result_preview },
+        ]);
+        break;
+      case "stream_chunk":
+        setStreamText((prev) => prev + lastMessage.content);
         break;
     }
   }, [lastMessage, gameState?.screen]);
@@ -87,7 +105,7 @@ export default function App() {
         {/* Left column */}
         <div className="flex flex-col gap-4">
           <GameStatePanel state={gameState} />
-          <ThinkingPanel decision={decision} />
+          <ThinkingPanel decision={decision} isThinking={agentStatus === "thinking"} thinkingMessage={agentMessage} toolCalls={toolCalls} streamText={streamText} />
         </div>
 
         {/* Right column */}

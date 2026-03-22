@@ -91,6 +91,44 @@ export default function GameStatePanel({ state }: GameStatePanelProps) {
         </div>
       )}
 
+      {/* Potions */}
+      {state.potions.length > 0 && (
+        <div>
+          <h3 className="text-xs text-gray-500 mb-1">Potions</h3>
+          <div className="flex flex-wrap gap-1">
+            {state.potions.map((potion, i) => (
+              <span
+                key={i}
+                className={`text-xs px-2 py-1 rounded ${
+                  potion.can_use
+                    ? "bg-emerald-900/50 text-emerald-300"
+                    : "bg-gray-800 text-gray-500"
+                }`}
+              >
+                {potion.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Relics */}
+      {state.relics.length > 0 && (
+        <div>
+          <h3 className="text-xs text-gray-500 mb-1">Relics</h3>
+          <div className="flex flex-wrap gap-1">
+            {state.relics.map((relic, i) => (
+              <span
+                key={i}
+                className="text-xs px-1.5 py-0.5 rounded bg-amber-900/30 text-amber-300"
+              >
+                {relic}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Available Actions */}
       <div>
         <h3 className="text-xs text-gray-500 mb-1">Actions</h3>

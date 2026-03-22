@@ -3,18 +3,23 @@ from __future__ import annotations
 import logging
 
 from .config import Config
-from .llm_client import LLMClient
+from .llm_client import CODEX_TOOLS, LLMClient
 from .models import Decision, GameState
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
-You are an expert Slay the Spire 2 player AI. Analyze the game state and choose the optimal action.
+You are an expert Slay the Spire 2 player AI. You understand deck building, card synergies, and game strategy deeply.
 
-RULES:
+Analyze the full game context — your character, deck composition, relics, and the current situation — to make the best decision.
+
+You have access to the Spire Codex tools to look up card details, monster patterns, relic effects, and event outcomes. USE THEM when making strategic decisions like choosing card rewards, evaluating shop items, or understanding events. Do not guess — look things up.
+
+FORMAT RULES:
 - You MUST choose from the available_actions list only.
-- For play_card: provide card_index AND target_index if requires_target is true. Cards that say "requires_target: true" NEED target_index.
+- For play_card: provide card_index AND target_index if requires_target is true.
 - For actions with choices (map, rewards, events, shop, rest, chest, selection): provide option_index.
+- For skip_reward_cards: no parameters needed.
 - Check RECENT ACTIONS. Do NOT repeat a successfully completed action. Progress to the next step.
 - CHARACTER_SELECT flow: select_character(option_index) -> embark.
 
@@ -23,26 +28,21 @@ Respond with JSON:
 """
 
 COMBAT_SYSTEM_PROMPT = """\
-You are an expert Slay the Spire 2 combat AI. Plan the ENTIRE turn — all cards to play and then end_turn.
+You are an expert Slay the Spire 2 combat AI. Plan the ENTIRE turn — all cards to play.
 
-STRATEGY:
-- Calculate total incoming damage from enemy intents
-- If incoming damage > 0: prioritize enough Block to survive, then deal damage
-- Play Power cards first (they have lasting effects)
-- Play Attack cards on the highest-threat enemy (most damage intent, or lowest HP for lethal)
-- Use all energy efficiently — don't waste energy by ending turn early
-- If a card requires_target, you MUST specify target_index (enemy index)
-- Only play cards where playable=true
+You have full knowledge of your deck, relics, and character. Use that context to decide the best play order.
+Consider your deck's archetype and win condition when choosing targets and card order.
 
-Respond with a JSON object containing a "plan" array of actions to execute in order, and overall "reasoning":
-{
-  "reasoning": "<overall turn strategy>",
-  "plan": [
-    {"action": "play_card", "card_index": 0, "target_index": 0},
-    {"action": "play_card", "card_index": 2},
-    {"action": "end_turn"}
-  ]
-}
+FORMAT RULES:
+1. You MUST spend ALL available energy. Do NOT leave energy unspent.
+2. If a card has requires_target=true, you MUST provide target_index (enemy index).
+3. Only play cards where playable=true.
+4. Plan using the card indices shown. The system handles index shifts after each play.
+5. For potions: use {"action": "use_potion", "option_index": <slot>, "target_index": <enemy>}. Potions are free (no energy cost). Include target_index if the potion requires_target.
+
+Respond with JSON:
+{"reasoning": "<your strategic thinking based on your deck, relics, and the situation>", "plan": [{"action": "play_card", "card_index": 0, "target_index": 0}, ...]}
+Do NOT include end_turn — it is added automatically.
 """
 
 
@@ -59,13 +59,35 @@ def _format_combat_state(state: GameState) -> str:
         )
         lines.append(f"Player Powers: {powers}")
 
+    # Energy budget summary (context, not strategy)
+    playable_cards = [c for c in state.combat.hand if c.playable]
+    playable_summary = ", ".join(f"{c.name}({c.energy_cost}E)" for c in playable_cards)
+    total_incoming = sum(
+        intent.total_damage or 0
+        for e in state.combat.enemies if e.is_alive
+        for intent in e.intents if intent.intent_type == "Attack"
+    )
+    lines.append(f"\nENERGY: {p.energy}E available. Playable cards: {playable_summary}")
+    lines.append(f"INCOMING DAMAGE THIS TURN: {total_incoming}")
+
     lines.append("\nHAND:")
     for card in state.combat.hand:
-        target = f" (needs target)" if card.requires_target else ""
+        target = " (requires_target=true)" if card.requires_target else ""
         playable = " [PLAYABLE]" if card.playable else f" [UNPLAYABLE: {card.unplayable_reason}]"
         lines.append(
-            f"  [{card.index}] {card.name} - Cost: {card.energy_cost}E/{card.star_cost}S{target}{playable}"
+            f"  [{card.index}] {card.name} - {card.energy_cost}E{target}{playable}"
         )
+
+    # Usable potions
+    if state.run and state.run.potions:
+        usable = [p for p in state.run.potions if p.occupied and p.can_use]
+        if usable:
+            lines.append("\nPOTIONS (use with action 'use_potion', option_index=potion slot index):")
+            for pot in usable:
+                target = f" (requires_target=true)" if pot.requires_target else ""
+                lines.append(
+                    f"  [option_index={pot.index}] {pot.name}: {pot.description or ''}{target}"
+                )
 
     lines.append("\nENEMIES:")
     for enemy in state.combat.enemies:
@@ -213,8 +235,30 @@ def _format_run_info(state: GameState) -> str:
     r = state.run
     lines = [
         f"\nRUN INFO: Floor {r.floor}, {r.current_hp}/{r.max_hp} HP, {r.gold} Gold, {r.max_energy} Energy",
-        f"Deck size: {len(r.deck)} cards",
     ]
+
+    # Deck composition
+    if r.deck:
+        attacks = sum(1 for c in r.deck if c.card_type == "Attack")
+        skills = sum(1 for c in r.deck if c.card_type == "Skill")
+        powers = sum(1 for c in r.deck if c.card_type == "Power")
+        deck_names = [f"{c.name}{'(+)' if c.upgraded else ''}" for c in r.deck]
+        lines.append(
+            f"Deck ({len(r.deck)} cards: {attacks}A/{skills}S/{powers}P): "
+            + ", ".join(deck_names)
+        )
+
+    # Relics
+    if r.relics:
+        relic_names = [rel.name for rel in r.relics]
+        lines.append(f"Relics: {', '.join(relic_names)}")
+
+    # Potions
+    active_potions = [p for p in r.potions if p.occupied and p.name]
+    if active_potions:
+        potion_names = [p.name for p in active_potions]
+        lines.append(f"Potions: {', '.join(potion_names)}")
+
     return "\n".join(lines)
 
 
@@ -329,10 +373,15 @@ async def decide(
     if recent_actions:
         history_lines = []
         for entry in recent_actions[-10:]:
-            result_str = "OK" if entry.get("success", True) else "FAILED"
-            history_lines.append(
-                f"  - {entry['action']}({entry.get('params', {})}) -> {result_str}"
-            )
+            if entry.get("success", True):
+                history_lines.append(
+                    f"  - {entry['action']}({entry.get('params', {})}) -> OK"
+                )
+            else:
+                err = entry.get("error", "unknown error")
+                history_lines.append(
+                    f"  - {entry['action']}({entry.get('params', {})}) -> FAILED: {err}"
+                )
         user_content += "\n\nRECENT ACTIONS (most recent last):\n" + "\n".join(history_lines)
 
     messages = [
@@ -340,8 +389,13 @@ async def decide(
         {"role": "user", "content": user_content},
     ]
 
+    # Use codex tools for strategic screens where looking things up helps
+    use_tools = state.screen in ("REWARD", "CARD_SELECTION", "EVENT", "SHOP", "REST", "MAP", "CHEST")
+    tools = CODEX_TOOLS if use_tools else None
+    reasoning_effort = "medium" if use_tools else "low"
+
     try:
-        result = await llm.chat_json(messages, max_tokens=max_tokens)
+        result = await llm.chat_json(messages, max_tokens=max_tokens, tools=tools, reasoning_effort=reasoning_effort)
     except Exception:
         logger.exception("LLM call failed, using fallback")
         return _make_fallback(state)
@@ -355,14 +409,46 @@ async def decide(
         )
         return _make_fallback(state)
 
+    card_index = result.get("card_index")
+    target_index = result.get("target_index")
+    option_index = result.get("option_index")
+
+    # Fix common LLM confusion: some actions need option_index but LLM sends card_index
+    option_actions = {
+        "select_deck_card", "choose_map_node", "choose_event_option",
+        "choose_rest_option", "claim_reward", "choose_reward_card",
+        "buy_card", "buy_relic", "buy_potion", "choose_treasure_relic",
+        "use_potion", "discard_potion", "select_character",
+    }
+    if action in option_actions and option_index is None:
+        if card_index is not None:
+            logger.info("Remapping card_index=%d to option_index for %s", card_index, action)
+            option_index = card_index
+            card_index = None
+        elif target_index is not None:
+            option_index = target_index
+            target_index = None
+
     return Decision(
         action=action,
-        card_index=result.get("card_index"),
-        target_index=result.get("target_index"),
-        option_index=result.get("option_index"),
+        card_index=card_index,
+        target_index=target_index,
+        option_index=option_index,
         reasoning=result.get("reasoning", ""),
         thought_summary=result.get("reasoning", "")[:120],
     )
+
+
+# Cache of strategies per enemy combination
+_enemy_strategy_cache: dict[str, str] = {}
+
+
+def _get_enemy_key(state: GameState) -> str:
+    """Create a key from the set of alive enemies."""
+    if not state.combat:
+        return ""
+    enemies = sorted(e.enemy_id for e in state.combat.enemies if e.is_alive)
+    return "|".join(enemies)
 
 
 async def decide_combat_turn(
@@ -378,19 +464,44 @@ async def decide_combat_turn(
     if knowledge_context:
         user_content = f"{knowledge_context}\n\n---\n\n{state_text}"
 
+    # Check if we've fought these enemies before — inject prior strategy
+    enemy_key = _get_enemy_key(state)
+    cached_strategy = _enemy_strategy_cache.get(enemy_key)
+    is_first_encounter = cached_strategy is None
+    reasoning_effort = "low"
+
+    if cached_strategy:
+        user_content += f"\n\nPRIOR STRATEGY vs these enemies (adapt to current hand):\n{cached_strategy}"
+        reasoning_effort = "minimal"
+        logger.info("Using cached strategy for %s", enemy_key)
+    elif state.turn and state.turn > 1:
+        # Not first turn but no cache — still use low effort
+        reasoning_effort = "low"
+    else:
+        # First encounter, first turn — think a bit more
+        reasoning_effort = "low"
+
     messages = [
         {"role": "system", "content": COMBAT_SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
     ]
 
     try:
-        result = await llm.chat_json(messages, max_tokens=config.max_tokens_combat)
+        result = await llm.chat_json(
+            messages, max_tokens=config.max_tokens_combat,
+            reasoning_effort=reasoning_effort,
+        )
     except Exception:
         logger.exception("Combat LLM call failed, ending turn")
         return [Decision(action="end_turn", reasoning="LLM failed", thought_summary="Fallback: end turn")]
 
     reasoning = result.get("reasoning", "")
     plan = result.get("plan", [])
+
+    # Cache strategy for this enemy combination on first encounter
+    if is_first_encounter and reasoning and enemy_key:
+        _enemy_strategy_cache[enemy_key] = reasoning[:300]
+        logger.info("Cached strategy for %s: %s", enemy_key, reasoning[:80])
 
     if not plan:
         logger.warning("LLM returned empty combat plan")
@@ -411,8 +522,63 @@ async def decide_combat_turn(
             thought_summary=reasoning[:120],
         ))
 
+    # Safety net: fill unused energy with remaining playable cards
+    if state.combat:
+        decisions = _fill_unused_energy(decisions, state, reasoning)
+
     # Always ensure turn ends
     if not decisions or decisions[-1].action != "end_turn":
         decisions.append(Decision(action="end_turn", reasoning="End turn", thought_summary="End turn"))
 
     return decisions
+
+
+def _fill_unused_energy(
+    plan: list[Decision], state: GameState, reasoning: str
+) -> list[Decision]:
+    """Safety net: if the LLM left energy unspent, add remaining playable cards."""
+    if not state.combat:
+        return plan
+
+    used_indices = {d.card_index for d in plan if d.action == "play_card" and d.card_index is not None}
+    energy_used = 0
+    for d in plan:
+        if d.action == "play_card" and d.card_index is not None:
+            for c in state.combat.hand:
+                if c.index == d.card_index:
+                    energy_used += c.energy_cost
+                    break
+
+    remaining = state.combat.player.energy - energy_used
+    if remaining <= 0:
+        return plan
+
+    logger.info("LLM left %dE unspent, filling with remaining cards", remaining)
+
+    # Find playable cards not in the plan
+    available = [
+        c for c in state.combat.hand
+        if c.playable and c.index not in used_indices and c.energy_cost <= remaining
+    ]
+
+    # Remove end_turn from plan, we'll re-add it
+    card_plays = [d for d in plan if d.action != "end_turn"]
+
+    for card in available:
+        if card.energy_cost > remaining:
+            continue
+        # Pick first alive enemy for targeted cards
+        target = None
+        if card.requires_target:
+            alive = [e for e in state.combat.enemies if e.is_alive]
+            target = alive[0].index if alive else 0
+        card_plays.append(Decision(
+            action="play_card",
+            card_index=card.index,
+            target_index=target,
+            reasoning=f"(auto) Using remaining {remaining}E on {card.name}",
+            thought_summary=f"Filling energy: {card.name}",
+        ))
+        remaining -= card.energy_cost
+
+    return card_plays

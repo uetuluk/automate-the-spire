@@ -36,13 +36,13 @@ class Config:
         default_factory=lambda: float(os.environ.get("ACTION_DELAY", "1.0"))
     )
     max_tokens_combat: int = field(
-        default_factory=lambda: int(os.environ.get("MAX_TOKENS_COMBAT", "500"))
+        default_factory=lambda: int(os.environ.get("MAX_TOKENS_COMBAT", "300"))
     )
     max_tokens_map: int = field(
-        default_factory=lambda: int(os.environ.get("MAX_TOKENS_MAP", "300"))
+        default_factory=lambda: int(os.environ.get("MAX_TOKENS_MAP", "200"))
     )
     max_tokens_event: int = field(
-        default_factory=lambda: int(os.environ.get("MAX_TOKENS_EVENT", "400"))
+        default_factory=lambda: int(os.environ.get("MAX_TOKENS_EVENT", "300"))
     )
     log_level: str = field(
         default_factory=lambda: os.environ.get("LOG_LEVEL", "DEBUG")

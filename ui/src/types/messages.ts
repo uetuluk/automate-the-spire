@@ -1,3 +1,9 @@
+export interface PotionInfo {
+  name: string;
+  slot: number;
+  can_use: boolean;
+}
+
 export interface WSStateUpdate {
   type: "state_update";
   screen: string;
@@ -7,6 +13,8 @@ export interface WSStateUpdate {
   floor: number;
   hand: string[];
   enemies: EnemyInfo[];
+  potions: PotionInfo[];
+  relics: string[];
   available_actions: string[];
 }
 
@@ -35,7 +43,7 @@ export interface WSActionResult {
 
 export interface WSAgentStatus {
   type: "agent_status";
-  status: "running" | "paused" | "waiting" | "error";
+  status: "running" | "paused" | "waiting" | "error" | "thinking";
   message: string;
 }
 
@@ -45,12 +53,26 @@ export interface WSRecordingStatus {
   duration: number;
 }
 
+export interface WSToolCall {
+  type: "tool_call";
+  tool: string;
+  args: Record<string, string>;
+  result_preview: string;
+}
+
+export interface WSStreamChunk {
+  type: "stream_chunk";
+  content: string;
+}
+
 export type WSMessage =
   | WSStateUpdate
   | WSDecision
   | WSActionResult
   | WSAgentStatus
-  | WSRecordingStatus;
+  | WSRecordingStatus
+  | WSToolCall
+  | WSStreamChunk;
 
 export type UICommand =
   | { type: "pause" }

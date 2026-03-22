@@ -61,6 +61,24 @@ class KnowledgeBase:
     def lookup_event(self, event_id: str) -> dict | None:
         return self._events.get(event_id)
 
+    def search_cards(self, query: str) -> list[dict]:
+        """Search cards by name substring (case-insensitive). Returns up to 10 matches."""
+        q = query.lower()
+        results = []
+        for card in self._cards.values():
+            if q in card.get("name", "").lower() or q in card.get("id", "").lower():
+                results.append({
+                    "id": card.get("id"),
+                    "name": card.get("name"),
+                    "description": card.get("description"),
+                    "cost": card.get("cost"),
+                    "type": card.get("type"),
+                    "rarity": card.get("rarity"),
+                })
+                if len(results) >= 10:
+                    break
+        return results
+
     def get_context_for_state(self, state: GameState) -> str:
         """Build a knowledge context string relevant to the current game state."""
         sections: list[str] = []
@@ -126,4 +144,68 @@ class KnowledgeBase:
                     f"EVENT INFO:\n{info.get('description', '')}"
                 )
 
+        # Card choice context for rewards/selection
+        card_choice_ctx = self._get_card_choice_context(state)
+        if card_choice_ctx:
+            sections.append(card_choice_ctx)
+
         return "\n\n".join(sections) if sections else ""
+
+    def _get_card_choice_context(self, state: GameState) -> str:
+        """Rich context for card reward/selection screens."""
+        parts: list[str] = []
+
+        # Deck analysis
+        if state.run and state.run.deck:
+            deck = state.run.deck
+            attacks = sum(1 for c in deck if c.card_type == "Attack")
+            skills = sum(1 for c in deck if c.card_type == "Skill")
+            powers = sum(1 for c in deck if c.card_type == "Power")
+            avg_cost = sum(c.energy_cost for c in deck) / max(len(deck), 1)
+            deck_names = [c.name for c in deck]
+            parts.append(
+                f"DECK ANALYSIS: {len(deck)} cards "
+                f"({attacks} Attacks, {skills} Skills, {powers} Powers), "
+                f"avg cost {avg_cost:.1f}E\n"
+                f"Cards: {', '.join(deck_names)}"
+            )
+
+        # Card option details from codex
+        options: list[str] = []
+        if state.reward and state.reward.pending_card_choice and state.reward.card_options:
+            for card in state.reward.card_options:
+                info = self.lookup_card(card.card_id)
+                if info:
+                    desc = info.get("description", "")
+                    cost = info.get("cost", "?")
+                    ctype = info.get("type", "?")
+                    rarity = info.get("rarity", "?")
+                    dmg = info.get("damage")
+                    blk = info.get("block")
+                    extras = []
+                    if dmg:
+                        extras.append(f"Damage: {dmg}")
+                    if blk:
+                        extras.append(f"Block: {blk}")
+                    extra_str = f" | {', '.join(extras)}" if extras else ""
+                    options.append(
+                        f"- [{card.index}] {card.name}: {desc} "
+                        f"(Cost: {cost}E, {ctype}, {rarity}{extra_str})"
+                    )
+
+        if state.selection and state.selection.cards:
+            for card in state.selection.cards:
+                info = self.lookup_card(card.card_id)
+                if info:
+                    desc = info.get("description", "")
+                    cost = info.get("cost", "?")
+                    ctype = info.get("type", "?")
+                    options.append(
+                        f"- [{card.index}] {card.name}: {desc} "
+                        f"(Cost: {cost}E, {ctype})"
+                    )
+
+        if options:
+            parts.append("CARD OPTIONS (from codex):\n" + "\n".join(options))
+
+        return "\n\n".join(parts) if parts else ""

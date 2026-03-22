@@ -22,6 +22,7 @@ export default function Header({
     paused: "bg-yellow-500",
     waiting: "bg-blue-500",
     error: "bg-red-500",
+    thinking: "bg-purple-500",
   }[agentStatus] ?? "bg-gray-500";
 
   const formatDuration = (seconds: number) => {

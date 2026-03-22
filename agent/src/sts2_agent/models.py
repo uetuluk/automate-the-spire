@@ -347,6 +347,8 @@ class WSStateUpdate(BaseModel):
     floor: int = 0
     hand: list[str] = []
     enemies: list[dict] = []
+    potions: list[dict] = []
+    relics: list[str] = []
     available_actions: list[str] = []
 
 
