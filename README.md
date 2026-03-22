@@ -6,7 +6,7 @@ The agent connects to the game via the [STS2-Agent](https://github.com/CharTyr/S
 
 ## Demo
 
-https://github.com/user-attachments/assets/demo.mp4
+https://github.com/uetuluk/automate-the-spire/raw/master/docs/demo.mp4
 
 > Gameplay recorded using `gpt5.4-nano` via OpenRouter in combined view mode.
 
@@ -32,7 +32,7 @@ https://github.com/user-attachments/assets/demo.mp4
 ### 1. Clone and set up
 
 ```bash
-git clone https://github.com/your-username/automate-the-spire.git
+git clone https://github.com/uetuluk/automate-the-spire.git
 cd automate-the-spire
 cp .env.example .env
 # Edit .env and add your OPENROUTER_API_KEY
