@@ -7,6 +7,8 @@ interface HeaderProps {
   recordingDuration: number;
   speed: number;
   onCommand: (cmd: UICommand) => void;
+  layoutMode?: "split" | "combined";
+  onToggleLayout?: () => void;
 }
 
 export default function Header({
@@ -16,6 +18,8 @@ export default function Header({
   recordingDuration,
   speed,
   onCommand,
+  layoutMode,
+  onToggleLayout,
 }: HeaderProps) {
   const statusColor = {
     running: "bg-green-500",
@@ -97,6 +101,16 @@ export default function Header({
           />
           {recording ? `REC ${formatDuration(recordingDuration)}` : "Record"}
         </button>
+
+        {/* Layout Toggle */}
+        {onToggleLayout && (
+          <button
+            onClick={onToggleLayout}
+            className="px-3 py-1 text-sm rounded bg-gray-700 hover:bg-gray-600 text-white transition"
+          >
+            {layoutMode === "combined" ? "Split View" : "Game View"}
+          </button>
+        )}
       </div>
     </header>
   );

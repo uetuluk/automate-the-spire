@@ -13,6 +13,7 @@ from .logger import ActionLog, setup_logging
 from .models import Decision, WSAgentStatus, WSDecision, WSActionResult, WSStateUpdate
 from .reasoning import decide, decide_combat_turn, format_state_for_llm
 from .recorder import Recorder
+from .screenshot import ScreenshotCapture
 from .websocket_server import manager, run_server
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ class Agent:
         self.knowledge = KnowledgeBase(self.config)
         self.action_log = ActionLog(self.config)
         self.recorder = Recorder(self.config)
+        self.screenshot = ScreenshotCapture(fps=3.0)
 
         self._paused = False
         self._action_delay = self.config.action_delay
@@ -41,10 +43,11 @@ class Agent:
         logger.info("Starting agent with model: %s", self.config.openrouter_model)
         logger.info("Game API: %s", self.config.game_api_url)
 
-        # Run WebSocket server and game loop concurrently
+        # Run WebSocket server, game loop, and screenshot capture concurrently
         await asyncio.gather(
             run_server(self.config.ws_host, self.config.ws_port),
             self._game_loop(),
+            self.screenshot.start(manager.broadcast),
         )
 
     def _register_codex_tools(self) -> None:

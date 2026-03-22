@@ -65,6 +65,11 @@ export interface WSStreamChunk {
   content: string;
 }
 
+export interface WSScreenshot {
+  type: "screenshot";
+  image: string;  // base64 JPEG
+}
+
 export type WSMessage =
   | WSStateUpdate
   | WSDecision
@@ -72,7 +77,8 @@ export type WSMessage =
   | WSAgentStatus
   | WSRecordingStatus
   | WSToolCall
-  | WSStreamChunk;
+  | WSStreamChunk
+  | WSScreenshot;
 
 export type UICommand =
   | { type: "pause" }
