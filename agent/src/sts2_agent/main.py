@@ -27,7 +27,7 @@ class Agent:
         self.knowledge = KnowledgeBase(self.config)
         self.action_log = ActionLog(self.config)
         self.recorder = Recorder(self.config)
-        self.screenshot = ScreenshotCapture(fps=3.0)
+        self.screenshot = ScreenshotCapture(fps=self.config.screenshot_fps)
 
         self._paused = False
         self._action_delay = self.config.action_delay

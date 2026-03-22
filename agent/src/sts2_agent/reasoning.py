@@ -28,21 +28,20 @@ Respond with JSON:
 """
 
 COMBAT_SYSTEM_PROMPT = """\
-You are an expert Slay the Spire 2 combat AI. Plan the ENTIRE turn — all cards to play.
+You are a Slay the Spire 2 combat AI. Plan the ENTIRE turn.
 
-You have full knowledge of your deck, relics, and character. Use that context to decide the best play order.
-Consider your deck's archetype and win condition when choosing targets and card order.
+RESPOND WITH ONLY A JSON OBJECT. No markdown, no analysis, no explanation outside the JSON.
 
-FORMAT RULES:
-1. You MUST spend ALL available energy. Do NOT leave energy unspent.
-2. If a card has requires_target=true, you MUST provide target_index (enemy index).
-3. Only play cards where playable=true.
-4. Plan using the card indices shown. The system handles index shifts after each play.
-5. For potions: use {"action": "use_potion", "option_index": <slot>, "target_index": <enemy>}. Potions are free (no energy cost). Include target_index if the potion requires_target.
+Rules:
+- Spend ALL available energy
+- If requires_target=true, provide target_index (enemy index)
+- Only play cards where playable=true
+- For potions: {"action": "use_potion", "option_index": <slot>, "target_index": <enemy>}
 
-Respond with JSON:
-{"reasoning": "<your strategic thinking based on your deck, relics, and the situation>", "plan": [{"action": "play_card", "card_index": 0, "target_index": 0}, ...]}
-Do NOT include end_turn — it is added automatically.
+Response format (JSON only, nothing else):
+{"reasoning": "brief strategy", "plan": [{"action": "play_card", "card_index": 0, "target_index": 0}, {"action": "play_card", "card_index": 2}]}
+
+Do NOT include end_turn. Do NOT write anything before or after the JSON.
 """
 
 

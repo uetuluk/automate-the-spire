@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UICommand, WSMessage } from "../types/messages";
 
-const WS_URL = "ws://localhost:8765/ws";
+const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8765/ws";
 const RECONNECT_DELAY = 2000;
 
 export function useWebSocket() {

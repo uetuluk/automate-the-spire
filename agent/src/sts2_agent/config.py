@@ -56,6 +56,9 @@ class Config:
     recording_screen_2: str | None = field(
         default_factory=lambda: os.environ.get("RECORDING_SCREEN_2")
     )
+    screenshot_fps: float = field(
+        default_factory=lambda: float(os.environ.get("SCREENSHOT_FPS", "3"))
+    )
     data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "data" / "en")
     logs_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "logs")
     recordings_dir: Path = field(
